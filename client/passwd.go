@@ -73,12 +73,10 @@ func getAllPasswords() ([]string, string, *dictMeta, error) {
 		}
 	}
 
-	// 外部字典都没有时退回内置字典，让单个 exe 也能直接开跑
-	if len(uniquePasswords) == 0 {
-		builtin, rawBytes, ok := loadBuiltinDict()
-		if !ok {
-			return nil, "", nil, fmt.Errorf("未找到密码文件或密码为空")
-		}
+	// 内置字典始终追加在外部字典之后（去重，外部优先）：用户放了自己的
+	// passwd.txt 也不会顶掉内置字典，外部试完自动用内置兜底。
+	builtin, rawBytes, ok := loadBuiltinDict()
+	if ok {
 		for _, password := range builtin {
 			if _, dup := seenPass[password]; dup {
 				continue
@@ -92,6 +90,9 @@ func getAllPasswords() ([]string, string, *dictMeta, error) {
 			count:    len(builtin),
 			encoding: dictUTF8,
 		})
+	}
+	if len(uniquePasswords) == 0 {
+		return nil, "", nil, fmt.Errorf("未找到密码文件或密码为空")
 	}
 
 	// 生成使用的密码文件信息
