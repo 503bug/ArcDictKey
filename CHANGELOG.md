@@ -11,7 +11,7 @@ ArcDictKey 首个版本：自带内置字典的压缩包密码恢复与自动解
 
 ### 新增
 
-- 内置字典兜底：无外部 `passwd.txt` 时使用编译时嵌入的 67,886 条常用密码（`client/resources/dict/passwd.txt.gz`，支持明文与 gzip）
+- 内置字典兜底：无外部 `passwd.txt` 时使用编译时嵌入的 67,839 条常用密码（`client/resources/dict/passwd.txt.gz`，支持明文与 gzip）
 - 快速判错：ZipCrypto、WinZip AES、7z（Copy）、RAR4（Store / -hp）、RAR5
 - GPU 双引擎：提取哈希调用用户自装 hashcat，失败自动回退 CPU
 - 图形界面：本地 Web 界面，拖放排队、多字典、暂停/继续/停止、断点恢复，带来源校验
