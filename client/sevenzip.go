@@ -23,12 +23,14 @@ var sevenZipExe []byte
 //go:embed resources/7z.dll
 var sevenZipDll []byte
 
-// 辅助函数：仅在文件不存在时提取文件（版本子目录保证更新后使用新文件）
-func extractFileIfNotExist(path string, data []byte) error {
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return os.WriteFile(path, data, 0755)
+// ensureEmbeddedFile 释放内嵌文件。已存在时校验内容与内嵌字节一致，
+// 不一致（被预置/篡改/损坏）则覆盖重写，防止临时目录里被预先放好的
+// 假 7z.exe/7z.dll 被当作正版组件执行。
+func ensureEmbeddedFile(path string, data []byte) error {
+	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) {
+		return nil
 	}
-	return nil
+	return os.WriteFile(path, data, 0755)
 }
 
 // 获取 7z 临时目录（按版本号分子目录，更新后自动使用新版本 7z.exe/dll）
@@ -91,12 +93,12 @@ func init() {
 	sevenZipPath := filepath.Join(tempDir, "7z.exe")
 	dllPath := filepath.Join(tempDir, "7z.dll")
 
-	// 提取必要文件（仅当不存在时，同一版本无需重复写入）
-	if err := extractFileIfNotExist(sevenZipPath, sevenZipExe); err != nil {
+	// 释放必要文件（已存在且内容一致时跳过，不一致则覆盖）
+	if err := ensureEmbeddedFile(sevenZipPath, sevenZipExe); err != nil {
 		panic(fmt.Sprintf("无法释放7z.exe: %v", err))
 	}
 
-	if err := extractFileIfNotExist(dllPath, sevenZipDll); err != nil {
+	if err := ensureEmbeddedFile(dllPath, sevenZipDll); err != nil {
 		panic(fmt.Sprintf("无法释放7z.dll: %v", err))
 	}
 

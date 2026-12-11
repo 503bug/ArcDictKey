@@ -94,7 +94,7 @@ arcdictkey.exe --uninstall
 ```bash
 set GOOS=windows
 set GOARCH=amd64
-go build -ldflags "-X main.VERSION=v1.0.0" -o arcdictkey.exe ./client
+go build -trimpath -ldflags "-s -w -X main.VERSION=v1.0.0" -o arcdictkey.exe ./client
 ```
 
 版本号通过链接参数注入，未注入时为 `dev`。
