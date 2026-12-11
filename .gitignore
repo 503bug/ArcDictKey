@@ -1,0 +1,57 @@
+# 二进制文件
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# 测试文件
+*.test
+*.out
+/test/
+
+# 备份文件
+*.bak
+
+# 密码字典（运行时文件，不入仓）
+# 注意：只匹配 *.txt 字典，不要用裸 passwd* 否则会误伤源码 client/passwd.go
+passwd*.txt*
+
+# IDE 相关
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# AI 助手指引，仅本地保留，不入仓
+/CLAUDE.md
+
+# 依赖目录
+/vendor/
+
+# 调试文件
+debug
+
+# 构建脚本，仅本地保留
+/build.bat
+
+# Windows
+Thumbs.db
+Desktop.ini
+
+# macOS
+.DS_Store
+
+# 资源文件 - 嵌入的 7z 需提交，排除上面的通用二进制规则
+!client/resources/7z.exe
+!client/resources/7z.dll
+
+# 内置字典需提交，排除上面的字典忽略规则
+!client/resources/dict/passwd.txt
+!client/resources/dict/passwd.txt.gz
+
+# GUI / CLI 运行时文件（程序运行时在压缩包或程序旁边生成，不入仓）
+/uploads/
+/dicts/
+*\[progress\].json
+*\[results\].txt

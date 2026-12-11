@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>ArcDictKey 图形界面</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: "Microsoft YaHei", "Segoe UI", sans-serif; margin: 0; background: #f2f2f2; color: #222; }
+  header { background: #1f6feb; color: #fff; padding: 10px 18px; display: flex; align-items: center; gap: 12px; }
+  header h1 { font-size: 18px; margin: 0; }
+  header .spacer { flex: 1; }
+  button { cursor: pointer; border: 1px solid #ccc; background: #fff; border-radius: 4px; padding: 5px 12px; font-size: 13px; }
+  button.primary { background: #1f6feb; color: #fff; border-color: #1f6feb; }
+  button.warn { background: #d1242f; color: #fff; border-color: #d1242f; }
+  button:disabled { opacity: .45; cursor: default; }
+  main { padding: 14px 18px; max-width: 1100px; margin: 0 auto; }
+  .card { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 12px 14px; margin-bottom: 12px; }
+  .card h2 { font-size: 14px; margin: 0 0 8px; }
+  #drop { border: 2px dashed #9ab8e8; border-radius: 6px; padding: 22px; text-align: center; color: #555; background: #f8fbff; }
+  #drop.over { border-color: #1f6feb; background: #e8f0fe; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+  .row input[type=text], .row select { flex: 1; min-width: 220px; padding: 6px 8px; border: 1px solid #ccc; border-radius: 4px; font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { border-bottom: 1px solid #eee; padding: 6px 8px; text-align: left; vertical-align: middle; }
+  th { color: #666; font-weight: 600; }
+  .bar { height: 10px; background: #e5e5e5; border-radius: 5px; overflow: hidden; min-width: 120px; }
+  .bar > div { height: 100%; background: #1f6feb; width: 0%; }
+  .bar.done > div { background: #1a7f37; }
+  .bar.fail > div { background: #d1242f; }
+  .st { font-weight: 600; white-space: nowrap; }
+  .st-queued { color: #666; } .st-running { color: #1f6feb; } .st-paused { color: #9a6700; } .st-stopped { color: #9a6700; }
+  .st-done { color: #1a7f37; } .st-notfound { color: #d1242f; } .st-fatal { color: #d1242f; }
+  .mono { font-family: Consolas, monospace; word-break: break-all; }
+  #logs { height: 180px; overflow-y: auto; background: #111; color: #ddd; font-family: Consolas, monospace; font-size: 12px; padding: 8px 10px; border-radius: 4px; white-space: pre-wrap; }
+  .muted { color: #888; font-size: 12px; }
+  .resumable { font-size: 13px; }
+  .resumable div { padding: 4px 0; border-bottom: 1px solid #eee; display: flex; gap: 8px; align-items: center; }
+  .resumable .spacer { flex: 1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ArcDictKey 图形界面</h1>
+  <span class="muted" style="color:#cfe0ff">本地运行 · 仅本机访问</span>
+  <div class="spacer"></div>
+  <button class="primary" id="btnStart">开始全部</button>
+  <button id="btnPause">暂停</button>
+  <button id="btnResume">继续</button>
+  <button id="btnStop">停止</button>
+  <button id="btnClearDone">清空已完成</button>
+</header>
+<main>
+  <div class="card">
+    <h2>添加任务</h2>
+    <div id="drop">把压缩包拖到这里（可多选），或点下方选择文件<br><span class="muted">拖入的文件会上传到程序目录 uploads/ 后破解；也可以直接填本机路径</span></div>
+    <div class="row">
+      <input type="file" id="fileInput" multiple style="display:none">
+      <button id="btnPick">选择压缩包…</button>
+      <input type="text" id="pathInput" placeholder="或输入本机压缩包路径，例如 D:\a.zip，多个用 | 分隔">
+      <select id="dictSelect"></select>
+      <button class="primary" id="btnAddPath">添加任务</button>
+    </div>
+    <div class="row">
+      <input type="file" id="dictInput" accept=".txt" style="display:none">
+      <button id="btnPickDict">上传字典 .txt…</button>
+      <span class="muted" id="dictHint">默认字典：程序目录 passwd.txt；上传的字典保存在 dicts/，下拉框里选。</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>任务列表</h2>
+    <table>
+      <thead><tr><th>文件</th><th>字典</th><th>状态</th><th>进度</th><th>已试 / 总数</th><th>速度</th><th>密码</th><th>操作</th></tr></thead>
+      <tbody id="taskBody"><tr><td colspan="8" class="muted">暂无任务，把压缩包拖进来或输入路径添加。</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="card" id="resumableCard" style="display:none">
+    <h2>可恢复的任务（断点续跑）</h2>
+    <div class="resumable" id="resumableList"></div>
+  </div>
+
+  <div class="card">
+    <h2>日志</h2>
+    <div id="logs"></div>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const statusText = { queued:'排队中', running:'破解中', paused:'已暂停', stopped:'已停止', done:'已完成', notfound:'未找到', fatal:'失败' };
+
+let lastState = null;
+
+async function api(path, body) {
+  const r = await fetch(path, body ? { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) } : undefined);
+  return r.json();
+}
+
+async function refresh() {
+  try {
+    const st = await api('/api/state');
+    lastState = st;
+    renderTasks(st.tasks);
+    renderLogs(st.logs);
+    renderDicts(st.dicts);
+    renderResumable(st.resumable);
+    $('btnPause').disabled = !st.paused ? false : true;
+    $('btnResume').disabled = st.paused ? false : true;
+    const hasRunning = (st.tasks || []).some(t => t.status === 'running' || t.status === 'paused');
+    $('btnStop').disabled = !hasRunning;
+  } catch (e) { /* 服务未就绪时静默重试 */ }
+}
+
+function renderTasks(tasks) {
+  const tb = $('taskBody');
+  if (!tasks || !tasks.length) {
+    tb.innerHTML = '<tr><td colspan="8" class="muted">暂无任务，把压缩包拖进来或输入路径添加。</td></tr>';
+    return;
+  }
+  tb.innerHTML = tasks.map(t => {
+    const pct = t.total > 0 ? Math.min(100, Math.round(t.tried / t.total * 100)) : 0;
+    const barCls = t.status === 'done' ? 'bar done' : (t.status === 'notfound' || t.status === 'fatal') ? 'bar fail' : 'bar';
+    return '<tr>' +
+      '<td class="mono" title="' + esc(t.archivePath) + '">' + esc(t.archiveName) + '</td>' +
+      '<td>' + esc(t.dictName) + '</td>' +
+      '<td><span class="st st-' + t.status + '">' + (statusText[t.status] || t.status) + '</span>' + (t.message ? '<br><span class="muted">' + esc(t.message) + '</span>' : '') + '</td>' +
+      '<td><div class="' + barCls + '"><div style="width:' + pct + '%"></div></div></td>' +
+      '<td>' + t.tried + ' / ' + (t.total || '—') + '</td>' +
+      '<td>' + (t.speed ? t.speed.toFixed(1) + '/秒' : '—') + '</td>' +
+      '<td class="mono">' + (t.found ? esc(t.found) : (t.status === 'done' ? '（无密码）' : '—')) + '</td>' +
+      '<td>' + (t.status !== 'running' ? '<button data-del="' + t.id + '">删除</button>' : '') + '</td>' +
+      '</tr>';
+  }).join('');
+  tb.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    await api('/api/action', { action:'remove', ids:[+b.dataset.del] });
+    refresh();
+  });
+}
+
+function renderLogs(logs) {
+  const el = $('logs');
+  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  el.textContent = (logs || []).map(l => '[' + l.time + '] ' + l.msg).join('\n');
+  if (atBottom) el.scrollTop = el.scrollHeight;
+}
+
+function renderDicts(dicts) {
+  const sel = $('dictSelect');
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">passwd.txt（默认）</option>' +
+    (dicts || []).filter(d => d.name.indexOf('默认') < 0)
+      .map(d => '<option value="' + esc(d.path) + '">' + esc(d.name) + '</option>').join('');
+  if (cur) sel.value = cur;
+}
+
+function renderResumable(list) {
+  const card = $('resumableCard');
+  if (!list || !list.length) { card.style.display = 'none'; return; }
+  card.style.display = '';
+  $('resumableList').innerHTML = list.map((r, i) =>
+    '<div><span class="mono">' + esc(r.archiveName) + '</span>' +
+    '<span class="muted">已试 ' + r.triedCount + ' 个 · ' + esc(r.status) + ' · ' + esc(r.updatedAt) + '</span>' +
+    '<span class="spacer"></span>' +
+    '<button data-restore="' + i + '">恢复任务</button></div>').join('');
+  document.querySelectorAll('[data-restore]').forEach(b => b.onclick = async () => {
+    const r = list[+b.dataset.restore];
+    const res = await api('/api/restore', { archivePath: r.archivePath, dictPath: r.dictPath });
+    if (!res.ok) alert(res.error || '恢复失败');
+    refresh();
+  });
+}
+
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+$('btnStart').onclick = async () => { await api('/api/action', { action:'start' }); refresh(); };
+$('btnPause').onclick = async () => { await api('/api/action', { action:'pause' }); refresh(); };
+$('btnResume').onclick = async () => { await api('/api/action', { action:'resume' }); refresh(); };
+$('btnStop').onclick = async () => { await api('/api/action', { action:'stop' }); refresh(); };
+$('btnClearDone').onclick = async () => { await api('/api/action', { action:'clearDone' }); refresh(); };
+
+$('btnPick').onclick = () => $('fileInput').click();
+$('fileInput').onchange = () => uploadFiles($('fileInput').files);
+$('btnPickDict').onclick = () => $('dictInput').click();
+$('dictInput').onchange = async () => {
+  const f = $('dictInput').files[0];
+  if (!f) return;
+  const fd = new FormData(); fd.append('file', f);
+  const res = await (await fetch('/api/upload-dict', { method:'POST', body: fd })).json();
+  if (!res.ok) alert(res.error || '上传失败');
+  $('dictInput').value = '';
+  refresh();
+};
+
+$('btnAddPath').onclick = async () => {
+  const v = $('pathInput').value.trim();
+  if (!v) { alert('先输入压缩包路径，或拖入文件'); return; }
+  const dict = $('dictSelect').value;
+  let ok = 0, fail = '';
+  for (const p of v.split('|').map(s => s.trim()).filter(Boolean)) {
+    const res = await api('/api/tasks', { archivePath: p, dictPath: dict });
+    if (res.ok) ok++; else fail += p + '：' + res.error + '\n';
+  }
+  if (fail) alert(fail);
+  if (ok) $('pathInput').value = '';
+  refresh();
+};
+
+async function uploadFiles(files) {
+  if (!files || !files.length) return;
+  const fd = new FormData();
+  for (const f of files) fd.append('files', f);
+  const res = await (await fetch('/api/upload', { method:'POST', body: fd })).json();
+  if (!res.ok || res.failed.length) alert('部分文件入队失败：\n' + (res.failed || []).join('\n'));
+  refresh();
+}
+
+const drop = $('drop');
+['dragenter','dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => uploadFiles(e.dataTransfer.files));
+
+refresh();
+setInterval(refresh, 800);
+</script>
+</body>
+</html>

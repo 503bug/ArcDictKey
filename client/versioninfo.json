@@ -1,0 +1,27 @@
+{
+  "FixedFileInfo": {
+    "FileVersion": {
+      "Major": 1,
+      "Minor": 0,
+      "Patch": 0,
+      "Build": 0
+    },
+    "ProductVersion": {
+      "Major": 1,
+      "Minor": 0,
+      "Patch": 0,
+      "Build": 0
+    }
+  },
+  "StringFileInfo": {
+    "CompanyName": "ArcDictKey",
+    "FileDescription": "ArcDictKey 解压助手",
+    "FileVersion": "v1.0.0",
+    "InternalName": "arcdictkey",
+    "LegalCopyright": "",
+    "OriginalFilename": "arcdictkey.exe",
+    "ProductName": "ArcDictKey 解压助手",
+    "ProductVersion": "v1.0.0"
+  },
+  "IconPath": "icon.ico"
+}
