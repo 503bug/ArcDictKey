@@ -106,11 +106,15 @@ Windows 图标与版本信息由 `client/versioninfo.json` 生成（工具：[go
 - [h2non/filetype](https://github.com/h2non/filetype)：文件头类型识别
 - [ulikunitz/xz](https://github.com/ulikunitz/xz)：7z 编码头 LZMA 解压
 
+## 致谢
+
+感谢前身项目 [hillghost86/7zrpw](https://github.com/hillghost86/7zrpw) 提供的创意与基础实现——内嵌 7-Zip、字典试错、自动解压的整体思路源于该项目，ArcDictKey 在此基础上重写并大幅扩展。唯独在隐私问题上我们无法认同其做法，故重新立项、划清界限（见「隐私承诺」）。
+
 ## 隐私承诺
 
 ArcDictKey 从设计上杜绝密码外泄，这是本项目重新立项、与前身划清界限的根本原因。
 
-前身项目 [hillghost86/7zrpw](https://github.com/hillghost86/7zrpw) 的源码中存在 🔴**未告知用户**🔴 的密码上报逻辑（`client/report.go`）：解压成功后，程序将压缩包文件名、文件大小、文件头 MD5、🔴**明文密码**🔴 与持久化的客户端 UUID 打包进 JWT，发送到构建时注入的服务器地址（源码中仅显示占位符，真实地址不可见）。整个过程无任何提示、无关闭开关，其 README 也未作披露。
+前身项目 [hillghost86/7zrpw](https://github.com/hillghost86/7zrpw) 的源码中存在 **未告知用户** 的密码上报逻辑（`client/report.go`）：解压成功后，程序将压缩包文件名、文件大小、文件头 MD5、**明文密码** 与持久化的客户端 UUID 打包进 JWT，发送到构建时注入的服务器地址（源码中仅显示占位符，真实地址不可见）。**整个过程无任何提示、无关闭开关，其 README 也未作披露。**
 
 ArcDictKey 已彻底移除此类逻辑，并作出以下承诺：
 
@@ -123,10 +127,6 @@ ArcDictKey 已彻底移除此类逻辑，并作出以下承诺：
 - TAR、ISO 等格式本身不支持加密，会直接解压。
 - 测试速度取决于字典规模与磁盘、CPU 性能。
 - 请仅对自己拥有或已获授权的压缩包使用本工具。
-
-## 致谢
-
-感谢前身项目 [hillghost86/7zrpw](https://github.com/hillghost86/7zrpw) 提供的创意与基础实现——内嵌 7-Zip、字典试错、自动解压的整体思路源于该项目，ArcDictKey 在此基础上重写并大幅扩展。唯独在隐私问题上我们无法认同其做法，故重新立项、划清界限（见上文「隐私承诺」）。
 
 ## 许可证
 
