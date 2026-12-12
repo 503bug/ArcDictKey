@@ -458,6 +458,14 @@ func crackArchive(archivePath string, passwords []string, meta *dictMeta) (strin
 	stopCh := beginRunStop()
 	defer endRunStop(stopCh)
 
+	// 联网共享版：指纹表命中时先试已知密码（离线版为空操作）。
+	if fpPassword := shareLookupPassword(archivePath); fpPassword != "" {
+		if outcome, _ := testPassword(context.Background(), archivePath, fpPassword); outcome == testPassed {
+			fmt.Println("\n指纹表命中，密码已找到。")
+			return fpPassword, nil
+		}
+	}
+
 	// 首先尝试空密码，同时用它实测单条密码的代价。
 	// 这一步和下面的续跑询问都用默认信号处理：此时还没有进度可丢，
 	// 让 Ctrl+C 直接结束进程，比挂在一个读不到输入的问句上更符合预期。
@@ -538,10 +546,12 @@ func crackArchive(archivePath string, passwords []string, meta *dictMeta) (strin
 
 	// 先尝试 GPU 双引擎（hashcat）；提不出 hash 或 hashcat 不可用时回退 CPU。
 	// 只交剩余密码，断点续跑已跳过的部分不再交给 GPU。
-	if pass, err := crackArchiveDual(ctx, archivePath, passwords[startIndex:]); err == nil {
-		fmt.Printf("\n破解用时: %s\n", formatCost(time.Since(startTime)))
-		clearProgress(archivePath)
-		return pass, nil
+	if dictFullyLoaded() {
+		if pass, err := crackArchiveDual(ctx, archivePath, passwords[startIndex:]); err == nil {
+			fmt.Printf("\n破解用时: %s\n", formatCost(time.Since(startTime)))
+			clearProgress(archivePath)
+			return pass, nil
+		}
 	}
 
 	// CPU 路径再按实测吞吐自动选并发数：核数只是上限参考，不是性能本身。
@@ -574,6 +584,9 @@ func crackArchive(archivePath string, passwords []string, meta *dictMeta) (strin
 	go func() {
 		defer close(jobs)
 		for i := startIndex; i < total; i++ {
+			if !dictWaitFor(i) {
+				continue // 云端字典流中断，该槽位无密码可试
+			}
 			select {
 			case <-ctx.Done():
 				return

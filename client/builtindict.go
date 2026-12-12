@@ -1,3 +1,5 @@
+//go:build !share
+
 package main
 
 import (
@@ -14,6 +16,8 @@ import (
 // 编译时嵌入：优先读 passwd.txt.gz（gzip 压缩，大字典推荐），
 // 没有则读 passwd.txt（明文，一行一个密码）。
 // 替换字典只需换掉该目录下的文件后重新编译，无需改代码。
+
+const dictSourceName = "内置字典"
 
 //go:embed resources/dict
 var builtinDictFS embed.FS

@@ -77,7 +77,16 @@ func getAllPasswords() ([]string, string, *dictMeta, error) {
 	// passwd.txt 也不会顶掉内置字典，外部试完自动用内置兜底。
 	builtin, rawBytes, ok := loadBuiltinDict()
 	if ok {
+		noteBuiltinOffset(len(uniquePasswords))
+		if dictStreamMode() {
+			// 共享版流式下载中：云端字典整段追加（占位槽位由下载线程填充），
+			// 不与外部字典去重，重复条目至多多试一次。
+			uniquePasswords = append(uniquePasswords, builtin...)
+		}
 		for _, password := range builtin {
+			if dictStreamMode() {
+				break
+			}
 			if _, dup := seenPass[password]; dup {
 				continue
 			}
@@ -85,8 +94,12 @@ func getAllPasswords() ([]string, string, *dictMeta, error) {
 			uniquePasswords = append(uniquePasswords, password)
 		}
 		// 来源路径带上嵌入字节数：换了内置字典后指纹随之变化，旧进度不误用
+		srcPath := fmt.Sprintf("%s（%d 字节）", dictSourceName, rawBytes)
+		if rawBytes == 0 {
+			srcPath = dictSourceName + "（流式下载中）"
+		}
 		usedSources = append(usedSources, dictSource{
-			path:     fmt.Sprintf("内置字典（%d 字节）", rawBytes),
+			path:     srcPath,
 			count:    len(builtin),
 			encoding: dictUTF8,
 		})

@@ -103,6 +103,7 @@ func handleCrackFailed(archivePath, extractPath string) (string, bool) {
 		}
 
 		if outcome, _ := testPassword(context.Background(), archivePath, password); outcome == testPassed {
+			shareReportAsync(archivePath, password)
 			handleExtract(archivePath, extractPath, password)
 			//保存密码到passwd.txt文件
 			if err := savePasswordToFile(password); err != nil {
@@ -184,6 +185,7 @@ func processArchiveCore(archivePath string, passwords []string, dictInfo string,
 	foundPassword, err := crackArchive(archivePath, passwords, meta)
 	elapsed := time.Since(start)
 	if err == nil {
+		shareReportAsync(archivePath, foundPassword)
 		handleExtract(archivePath, extractPath, foundPassword)
 		kind := resultFound
 		if foundPassword == "" {
