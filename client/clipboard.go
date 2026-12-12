@@ -1,3 +1,5 @@
+//go:build windows
+
 package main
 
 import (
@@ -77,4 +79,10 @@ func getClipboardText() string {
 	}
 
 	return syscall.UTF16ToString(buf)
+}
+
+func preloadUser32() {
+	if err := user32.Load(); err != nil {
+		panic("无法加载user32.dll: " + err.Error())
+	}
 }

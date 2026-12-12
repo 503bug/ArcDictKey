@@ -28,8 +28,8 @@ import (
 // RAR5 密码是 UTF-8 字节，不做 UTF-16LE 转换，也无需 ASCII 守卫。
 
 var (
-	rar5Signature = []byte{0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00}
-	rar4Signature = []byte{0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00}
+	rar5Signature         = []byte{0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00}
+	rar4Signature         = []byte{0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00}
 	errRar4NotImplemented = errors.New("rar4 hash extraction not implemented, fallback to CPU")
 )
 
@@ -248,6 +248,9 @@ func (r *rar5Reader) parseRar5FileHeader(headerEnd int64) (*rar5EncInfo, error) 
 	if err != nil {
 		return nil, err
 	}
+	if nameLen > uint64(headerEnd-r.off) {
+		return nil, errors.New("rar5: 文件名长度超过头部剩余")
+	}
 	if _, err := r.readBytes(int(nameLen)); err != nil {
 		return nil, err
 	}
@@ -331,10 +334,16 @@ func rar5PasswordCheck(password string, info *rar5EncInfo) bool {
 	return bytes.Equal(sum[:4], info.checkValue[8:12])
 }
 
+var rar5InfoCache archiveInfoCache[*rar5EncInfo]
+
+func cachedRar5EncInfo(archivePath string) (*rar5EncInfo, error) {
+	return rar5InfoCache.get(archivePath, parseRar5EncInfo)
+}
+
 // extractRar5Hash 提取 RAR5 的 hashcat 哈希（mode 13000）。
 // 优先取首个带校验值的文件加密记录；-hp 档案取档案加密头（iv 全零）。
 func extractRar5Hash(archivePath string) (hashLine string, mode int, err error) {
-	info, err := parseRar5EncInfo(archivePath)
+	info, err := cachedRar5EncInfo(archivePath)
 	if err != nil || info == nil || !info.hasCheck {
 		return "", 0, errRar5NotImplemented
 	}
@@ -350,7 +359,7 @@ func extractRar5Hash(archivePath string) (hashLine string, mode int, err error) 
 // PBKDF2 本身就是验密成本（默认 2^15 次，约十几毫秒），无需拉起外部进程。
 // 解析失败、无校验值或 kdfCount 过大时回退完整验证。
 func fastCheckRar5(archivePath, password string) (FastVerdict, error) {
-	info, err := parseRar5EncInfo(archivePath)
+	info, err := cachedRar5EncInfo(archivePath)
 	if err != nil || info == nil || !info.hasCheck {
 		return FastUncertain, nil
 	}

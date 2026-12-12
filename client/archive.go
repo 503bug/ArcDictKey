@@ -353,3 +353,19 @@ func getDefaultExtractPath(archivePath string) string {
 	// 返回解压目录名
 	return filepath.Join(filepath.Dir(archivePath), nameWithoutExt)
 }
+
+// dedupeVolumes 把分卷文件归一到首卷并去重，避免同一包按卷重复破解。
+func dedupeVolumes(files []string) []string {
+	seen := make(map[string]bool, len(files))
+	out := files[:0]
+	for _, f := range files {
+		first := getFirstVolumePath(f)
+		key := strings.ToLower(first)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, first)
+	}
+	return out
+}

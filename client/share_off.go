@@ -13,3 +13,5 @@ func dictStreamMode() bool         { return false }
 func dictFullyLoaded() bool        { return true }
 func dictWaitFor(index int) bool   { return true }
 func noteBuiltinOffset(offset int) {}
+
+func dictValueAt(index int, fallback string) string { return fallback }

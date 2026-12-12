@@ -1,6 +1,6 @@
 // ArcDictKey 联网共享版云端：Cloudflare Worker + D1 + KV
 // - D1 reports: 用户上报的 (文件指纹, 密码)，按来源计数
-// - KV dict_gz: 当前云端字典（gzip，合并时解压）
+// - KV dict_gz: 基础字典（gzip）；dict_delta_<版本>.gz: 合并增量分片
 // - KV fp_gz: 指纹表（每行 指纹\t密码，gzip）
 // - KV meta: {dictVersion, dictCount, dictSha256, fpVersion, fpCount}
 // 接口：
@@ -39,9 +39,19 @@ async function handleReport(req, env) {
   if (pw.length === 0 || pw.length > 128 || /[\r\n\t]/.test(pw)) {
     return json({ error: "bad password" }, 400);
   }
-  // 来源标识：IP 哈希，不存原始 IP
+  // 来源标识：IP 的带密钥 HMAC，不存原始 IP；密钥在 Worker secret，
+  // 固定盐哈希可被 IPv4 全量枚举还原，不能用。
   const ip = req.headers.get("CF-Connecting-IP") || "unknown";
-  const src = (await sha256hex("arcdictkey-src:" + ip)).slice(0, 16);
+  let src;
+  if (env.IP_HMAC_KEY) {
+    const key = await crypto.subtle.importKey(
+      "raw", new TextEncoder().encode(env.IP_HMAC_KEY),
+      { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(ip));
+    src = [...new Uint8Array(sig)].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
+  } else {
+    src = (await sha256hex("arcdictkey-src:" + ip)).slice(0, 16);
+  }
 
   // 限流：同一来源每天最多 200 条
   const today = new Date().toISOString().slice(0, 10);
@@ -63,65 +73,77 @@ async function handleReport(req, env) {
   return json({ ok: true });
 }
 
+async function gunzipText(data) {
+  const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return await new Response(stream).text();
+}
+
+// 合并只处理未合并记录，新增密码/指纹写成增量分片（dict_delta_<版本>.gz），
+// 不再全量解压/去重/gzip 701 万条字典（Worker 128MB 内存与 KV 25MB 单值上限）。
+// 程序端按 meta.deltas 依次拉取基础字典与增量分片。
 async function merge(env) {
-  // 可转正记录：不同来源 >= 2，或管理员已批准
   const rows = await env.DB.prepare(
     `SELECT r.fp, r.pw FROM reports r
-     WHERE r.status = 'approved'
+     WHERE r.status <> 'merged'
+       AND (r.status = 'approved'
         OR (SELECT COUNT(DISTINCT src) FROM report_sources s
-            WHERE s.fp = r.fp AND s.pw = r.pw) >= 2`
+            WHERE s.fp = r.fp AND s.pw = r.pw) >= 2)`
   ).all();
   const records = rows.results || [];
   if (records.length === 0) return { merged: 0 };
 
-  // 合并字典：新密码追加到现有字典尾部（去重）；字典只存 gzip 形式（KV 单值上限 25MB）
-  const dictGz = await env.KV.get("dict_gz", "arrayBuffer");
-  let dictTxt = "";
-  if (dictGz) {
-    const stream = new Blob([dictGz]).stream().pipeThrough(new DecompressionStream("gzip"));
-    dictTxt = await new Response(stream).text();
-  }
-  const dictSet = new Set(dictTxt.split("\n").filter(Boolean));
-  let added = 0;
-  for (const r of records) {
-    if (!dictSet.has(r.pw)) { dictSet.add(r.pw); added++; }
-  }
-  const newDictTxt = [...dictSet].join("\n") + "\n";
-
-  // 合并指纹表：指纹 -> 密码（同指纹多密码时取上报次数最高者，由查询顺序保证先到先得）
-  const fpTxt = (await env.KV.get("fp_txt")) || "";
-  const fpMap = new Map();
-  for (const line of fpTxt.split("\n")) {
-    const [fp, pw] = line.split("\t");
-    if (fp && pw) fpMap.set(fp, pw);
-  }
-  for (const r of records) {
-    if (!fpMap.has(r.fp)) fpMap.set(r.fp, r.pw);
-  }
-  const newFpTxt = [...fpMap.entries()].map(([fp, pw]) => fp + "\t" + pw).join("\n") + "\n";
-
   const meta = JSON.parse((await env.KV.get("meta")) || "{}");
-  meta.dictVersion = (meta.dictVersion || 0) + 1;
-  meta.dictCount = dictSet.size;
-  meta.dictSha256 = await sha256hex(newDictTxt);
-  meta.fpVersion = (meta.fpVersion || 0) + 1;
-  meta.fpCount = fpMap.size;
-  meta.updatedAt = new Date().toISOString();
+  meta.deltas = meta.deltas || [];
+  meta.fpDeltas = meta.fpDeltas || [];
 
-  await Promise.all([
-    env.KV.put("dict_gz", await gzipBytes(newDictTxt)),
-    env.KV.put("fp_txt", newFpTxt),
-    env.KV.put("fp_gz", await gzipBytes(newFpTxt)),
-    env.KV.put("meta", JSON.stringify(meta)),
-  ]);
-  // 已合并记录标记完成，避免重复处理
-  await env.DB.prepare(
-    `UPDATE reports SET status = 'merged'
-     WHERE status = 'approved'
-        OR (SELECT COUNT(DISTINCT src) FROM report_sources s
-            WHERE s.fp = reports.fp AND s.pw = reports.pw) >= 2`
-  ).run();
-  return { merged: records.length, dictAdded: added, meta };
+  const knownPw = new Set();
+  for (const d of meta.deltas) {
+    const gz = await env.KV.get(d.key, "arrayBuffer");
+    if (gz) for (const line of (await gunzipText(gz)).split("\n")) if (line) knownPw.add(line);
+  }
+  const knownFp = new Set();
+  for (const d of meta.fpDeltas) {
+    const gz = await env.KV.get(d.key, "arrayBuffer");
+    if (gz) for (const line of (await gunzipText(gz)).split("\n")) {
+      const fp = line.split("\t")[0]; if (fp) knownFp.add(fp);
+    }
+  }
+
+  const newPw = [];
+  const newFp = [];
+  for (const r of records) {
+    if (!knownPw.has(r.pw)) { knownPw.add(r.pw); newPw.push(r.pw); }
+    if (!knownFp.has(r.fp)) { knownFp.add(r.fp); newFp.push(r.fp + "\t" + r.pw); }
+  }
+
+  const version = (meta.dictVersion || 0) + 1;
+  if (newPw.length > 0) {
+    const txt = newPw.join("\n") + "\n";
+    const gz = await gzipBytes(txt);
+    if (gz.byteLength > 24 * 1024 * 1024) return { error: "delta too large", merged: 0 };
+    const key = `dict_delta_${version}.gz`;
+    await env.KV.put(key, gz);
+    meta.deltas.push({ key, count: newPw.length, sha256: await sha256hex(txt) });
+    meta.dictCount = (meta.dictCount || 0) + newPw.length;
+  }
+  if (newFp.length > 0) {
+    const txt = newFp.join("\n") + "\n";
+    const gz = await gzipBytes(txt);
+    if (gz.byteLength > 24 * 1024 * 1024) return { error: "fp delta too large", merged: 0 };
+    const key = `fp_delta_${version}.gz`;
+    await env.KV.put(key, gz);
+    meta.fpDeltas.push({ key, count: newFp.length, sha256: await sha256hex(txt) });
+    meta.fpCount = (meta.fpCount || 0) + newFp.length;
+    meta.fpVersion = version;
+  }
+  meta.dictVersion = version;
+  meta.updatedAt = new Date().toISOString();
+  await env.KV.put("meta", JSON.stringify(meta));
+
+  const stmt = env.DB.prepare(
+    "UPDATE reports SET status = 'merged' WHERE fp = ? AND pw = ?");
+  await env.DB.batch(records.map(r => stmt.bind(r.fp, r.pw)));
+  return { merged: records.length, dictAdded: newPw.length, fpAdded: newFp.length, meta };
 }
 
 export default {
@@ -131,6 +153,12 @@ export default {
     if (req.method === "GET" && path === "/v1/meta") {
       const meta = (await env.KV.get("meta")) || "{}";
       return new Response(meta, { headers: { "Content-Type": "application/json" } });
+    }
+    if (req.method === "GET" && /^\/v1\/(dict|fp)_delta_\d+\.gz$/.test(path)) {
+      const key = path.slice(4);
+      const data = await env.KV.get(key, "arrayBuffer");
+      if (!data) return json({ error: "not ready" }, 404);
+      return new Response(data, { headers: { "Content-Type": "application/gzip" } });
     }
     if (req.method === "GET" && (path === "/v1/dict.gz" || path === "/v1/fingerprints.gz")) {
       const key = path === "/v1/dict.gz" ? "dict_gz" : "fp_gz";

@@ -7,14 +7,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
-
-	"github.com/ulikunitz/xz/lzma"
 )
 
 //go:embed resources/7z.exe
@@ -105,10 +102,7 @@ func init() {
 	// 清理旧版本目录，只保留当前版本和上一个版本
 	cleanOld7zVersionDirs()
 
-	// 预加载 DLL
-	if err := user32.Load(); err != nil {
-		panic(fmt.Sprintf("无法加载user32.dll: %v", err))
-	}
+	preloadUser32()
 }
 
 // compareVersions 比较两个版本号字符串（可带 v 前缀）。
@@ -233,8 +227,8 @@ func (r *szReader) varint() (uint64, error) {
 
 // boolVector 读取 n 个布尔值。
 func (r *szReader) boolVector(n int) ([]bool, error) {
-	if n < 0 {
-		return nil, errors.New("7z: 布尔向量长度不能为负数")
+	if n < 0 || n > len(r.data)*8 {
+		return nil, errors.New("7z: 布尔向量长度异常")
 	}
 	allDefined, err := r.byte()
 	if err != nil {
@@ -332,16 +326,44 @@ type szSigHeader struct {
 	nextSize   uint64
 }
 
+// readArchiveAt 只读归档指定区间，避免大文件整包进内存。
+func readArchiveAt(path string, off, length uint64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, errors.New("7z: 读取归档文件失败: " + err.Error())
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, errors.New("7z: 读取归档文件失败: " + err.Error())
+	}
+	if off > uint64(fi.Size()) || length > uint64(fi.Size())-off {
+		return nil, errors.New("7z: 打包数据偏移越界")
+	}
+	buf := make([]byte, length)
+	if _, err := f.ReadAt(buf, int64(off)); err != nil {
+		return nil, errors.New("7z: 读取归档文件失败: " + err.Error())
+	}
+	return buf, nil
+}
+
 // parseSzSigHeader 解析文件签名头并返回 NextHeader 数据。
 func parseSzSigHeader(path string) (szSigHeader, []byte, error) {
 	var h szSigHeader
 
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return h, nil, errors.New("7z: 读取文件失败: " + err.Error())
 	}
-	if len(data) < 32 {
-		return h, nil, fmt.Errorf("7z: 文件头不足 32 字节: %d", len(data))
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return h, nil, errors.New("7z: 读取文件失败: " + err.Error())
+	}
+	fileSize := fi.Size()
+	data := make([]byte, 32)
+	if _, err := f.ReadAt(data, 0); err != nil {
+		return h, nil, fmt.Errorf("7z: 文件头不足 32 字节: %d", fileSize)
 	}
 	magic := []byte{0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c}
 	for i, m := range magic {
@@ -353,15 +375,18 @@ func parseSzSigHeader(path string) (szSigHeader, []byte, error) {
 	h.nextOffset = binary.LittleEndian.Uint64(data[12:20])
 	h.nextSize = binary.LittleEndian.Uint64(data[20:28])
 
-	if h.nextOffset > uint64(len(data)-32) {
+	if h.nextOffset > uint64(fileSize-32) {
 		return h, nil, fmt.Errorf("7z: NextHeader 偏移越界: %d", h.nextOffset)
 	}
 	start := uint64(32) + h.nextOffset
-	if h.nextSize > uint64(len(data))-start {
+	if h.nextSize > uint64(fileSize)-start || h.nextSize > 1<<26 {
 		return h, nil, fmt.Errorf("7z: NextHeader 长度越界: %d", h.nextSize)
 	}
 
-	next := data[start : start+h.nextSize]
+	next := make([]byte, h.nextSize)
+	if _, err := f.ReadAt(next, int64(start)); err != nil {
+		return h, nil, errors.New("7z: 读取 NextHeader 失败: " + err.Error())
+	}
 	return h, next, nil
 }
 
@@ -550,7 +575,7 @@ func parseSzUnpackInfo(r *szReader) (szUnpackInfo, error) {
 	}
 }
 
-// parseSzFilesCRC 解析 FilesInfo 中的 CRC 属性，返回第一个已定义的 CRC。
+// parseSzFilesCRC 跳过 FilesInfo 属性区（不提取 CRC，首文件 CRC 取自 SubStreamsInfo）。
 func parseSzFilesCRC(r *szReader, numFiles uint64) (uint32, bool, error) {
 	if numFiles > uint64(len(r.data)) {
 		return 0, false, fmt.Errorf("7z: NumFiles 异常: %d", numFiles)
@@ -636,15 +661,10 @@ func decodeSzEncodedHeader(archivePath string, next []byte) ([]byte, error) {
 	if packedLen > 1<<26 || unpackedLen > 1<<26 {
 		return nil, errors.New("7z: 编码头数据过大")
 	}
-	archive, err := os.ReadFile(archivePath)
+	packed, err := readArchiveAt(archivePath, uint64(32)+packInfo.packPos, packedLen)
 	if err != nil {
-		return nil, errors.New("7z: 读取归档文件失败: " + err.Error())
+		return nil, err
 	}
-	dataOff := uint64(32) + packInfo.packPos
-	if dataOff > uint64(len(archive)) || packedLen > uint64(len(archive))-dataOff {
-		return nil, errors.New("7z: 编码头打包数据偏移越界")
-	}
-	packed := archive[dataOff : dataOff+packedLen]
 
 	folder := unpackInfo.folders[0]
 	if len(folder.coders) == 0 {
@@ -661,50 +681,7 @@ func decodeSzEncodedHeader(archivePath string, next []byte) ([]byte, error) {
 	if coderID != "\x03\x01\x01" && coderID != "\x21" {
 		return nil, err7zNotImplemented
 	}
-	if coderID == "\x03\x01\x01" {
-		if len(coder.props) != 5 {
-			return nil, errors.New("7z: LZMA1 编码头属性长度异常")
-		}
-		var buf bytes.Buffer
-		buf.Write(coder.props)
-		var sz [8]byte
-		binary.LittleEndian.PutUint64(sz[:], unpackedLen)
-		buf.Write(sz[:])
-		buf.Write(packed)
-		lr, err := lzma.NewReader(&buf)
-		if err != nil {
-			return nil, errors.New("7z: LZMA1 编码头解码失败: " + err.Error())
-		}
-		decoded, err := io.ReadAll(lr)
-		if err != nil {
-			return nil, errors.New("7z: LZMA1 编码头解码失败: " + err.Error())
-		}
-		if uint64(len(decoded)) != unpackedLen {
-			return nil, errors.New("7z: LZMA1 编码头解出长度不符")
-		}
-		return decoded, nil
-	}
-	// LZMA2：props 为 1 字节字典大小指示；packed 数据本身就是 LZMA2 块序列。
-	if len(coder.props) != 1 {
-		return nil, errors.New("7z: LZMA2 编码头属性长度异常")
-	}
-	pb := coder.props[0]
-	if pb > 40 {
-		return nil, errors.New("7z: LZMA2 编码头字典属性异常")
-	}
-	dictSize := (2 | (int(pb) & 1)) << (int(pb)/2 + 11)
-	lr, err := lzma.Reader2Config{DictCap: dictSize}.NewReader2(bytes.NewReader(packed))
-	if err != nil {
-		return nil, errors.New("7z: LZMA2 编码头解码失败: " + err.Error())
-	}
-	decoded, err := io.ReadAll(lr)
-	if err != nil {
-		return nil, errors.New("7z: LZMA2 编码头解码失败: " + err.Error())
-	}
-	if uint64(len(decoded)) != unpackedLen {
-		return nil, errors.New("7z: LZMA2 编码头解出长度不符")
-	}
-	return decoded, nil
+	return decodeSzLZMAHeader(coderID, coder.props, packed, unpackedLen)
 }
 
 // parseSzSubStreams 解析 SubStreamsInfo，返回第一个已定义的 CRC。
@@ -790,8 +767,7 @@ type szArchiveInfo struct {
 	packPos      uint64 // 打包数据在文件中的偏移（不含 32 字节签名头）
 	packedLen    uint64 // 加密打包数据长度
 	unpackedLen  uint64 // AES 解密后的流长度（unpackSizes[0]）
-	folderTotal  uint64 // 文件夹明文总大小（unpackSizes 末个）
-	typeVal     int    // 压缩类型：0=Copy，1=LZMA1，2=LZMA2，3=PPMD，6=BZIP2，7=DEFLATE
+	typeVal      int    // 压缩类型：0=Copy，1=LZMA1，2=LZMA2，3=PPMD，6=BZIP2，7=DEFLATE
 	power        int    // AES 密钥派生轮数指数（2^power 次）
 	salt         []byte
 	iv           []byte
@@ -982,8 +958,7 @@ headerDone:
 		packPos:      packInfo.packPos,
 		packedLen:    packInfo.packSizes[0],
 		unpackedLen:  unpackInfo.unpackSizes[0],
-		folderTotal:  unpackInfo.unpackSizes[len(unpackInfo.unpackSizes)-1],
-		typeVal:     typeVal,
+		typeVal:      typeVal,
 		power:        power,
 		salt:         salt,
 		iv:           iv,
@@ -1002,15 +977,10 @@ func extract7zHashRaw(archivePath string) (string, error) {
 	if info.packedLen > 1<<20 {
 		return "", fmt.Errorf("7z: 打包数据过大: %d", info.packedLen)
 	}
-	archive, err := os.ReadFile(archivePath)
+	packed, err := readArchiveAt(archivePath, uint64(32)+info.packPos, info.packedLen)
 	if err != nil {
-		return "", errors.New("7z: 读取归档文件失败: " + err.Error())
+		return "", err
 	}
-	dataOff := uint64(32) + info.packPos
-	if dataOff > uint64(len(archive)) || info.packedLen > uint64(len(archive))-dataOff {
-		return "", errors.New("7z: 打包数据偏移越界")
-	}
-	packed := archive[dataOff : dataOff+info.packedLen]
 	hash := fmt.Sprintf("$7z$%d$%d$%d$%s$%d$%s$%d$%d$%d$%s",
 		info.typeVal, info.power, len(info.salt), hex.EncodeToString(info.salt), len(info.iv), hex.EncodeToString(info.iv),
 		info.firstCRC, info.packedLen, info.unpackedLen, hex.EncodeToString(packed))
@@ -1018,7 +988,7 @@ func extract7zHashRaw(archivePath string) (string, error) {
 		// crcLen 是首个子流（首个文件）的明文大小，不是文件夹总大小。
 		crcLen := info.firstSubSize
 		if crcLen == 0 {
-			crcLen = info.folderTotal
+			crcLen = info.unpackedLen
 		}
 		attrs := hex.EncodeToString(info.compProps)
 		if len(info.compProps) == 0 {

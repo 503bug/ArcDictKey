@@ -321,7 +321,7 @@ func fastCheck7zCopy(archivePath, password string) (FastVerdict, error) {
 	}
 	firstSize := info.firstSubSize
 	if firstSize == 0 {
-		firstSize = info.folderTotal
+		firstSize = info.unpackedLen
 	}
 	return fastCheckStoreAES(archivePath, int64(32)+int64(info.packPos),
 		info.packedLen, info.unpackedLen, firstSize, info.firstCRC,

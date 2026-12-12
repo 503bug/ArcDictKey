@@ -177,6 +177,7 @@ func extractAll(currentDir string, files []string) {
 		}
 	}
 
+	compressFiles = dedupeVolumes(compressFiles)
 	if len(compressFiles) == 0 {
 		fmt.Println("当前目录没有压缩文件")
 		return

@@ -54,4 +54,6 @@ Desktop.ini
 /uploads/
 /dicts/
 *\[progress\].json
-*\[results\].txtcloud/.deploy-state.json
+*\[results\].txt
+cloud/.deploy-state.json
+*.deploy-state.json

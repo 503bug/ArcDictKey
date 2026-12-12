@@ -590,7 +590,7 @@ func crackArchive(archivePath string, passwords []string, meta *dictMeta) (strin
 			select {
 			case <-ctx.Done():
 				return
-			case jobs <- passwordJob{index: i, value: passwords[i]}:
+			case jobs <- passwordJob{index: i, value: dictValueAt(i, passwords[i])}:
 				passwords[i] = ""
 			}
 		}

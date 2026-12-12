@@ -132,9 +132,10 @@ func (s *guiServer) addTask(archivePath, dictPath string) (*guiTask, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// 同一文件不重复入队（已完成/失败的除外，可重新加）。
+	// 同一文件/同一分卷组不重复入队（已完成/失败的除外，可重新加）。
+	abs = getFirstVolumePath(abs)
 	for _, t := range s.tasks {
-		if t.ArchivePath == abs && (t.Status == "queued" || t.Status == "running" || t.Status == "paused") {
+		if getFirstVolumePath(t.ArchivePath) == abs && (t.Status == "queued" || t.Status == "running" || t.Status == "paused") {
 			return nil, fmt.Errorf("已在队列中: %s", filepath.Base(abs))
 		}
 	}
@@ -373,8 +374,10 @@ func writeJSON(w http.ResponseWriter, v any) {
 
 func (s *guiServer) handleState(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	tasks := make([]*guiTask, len(s.tasks))
-	copy(tasks, s.tasks)
+	tasks := make([]guiTask, len(s.tasks))
+	for i, t := range s.tasks {
+		tasks[i] = *t
+	}
 	logs := make([]guiLogLine, len(s.logs))
 	copy(logs, s.logs)
 	paused := s.sched.IsPaused()

@@ -170,6 +170,9 @@ func parseRar4(archivePath string) (*rar4Info, error) {
 			if headFlags&0x0004 == 0 { // 未加密，继续找
 				break
 			}
+			if headSize < 32 || (headFlags&0x0100 != 0 && headSize < 40) {
+				break // 文件头截断/畸形，跳过避免越界
+			}
 			body := make([]byte, headSize)
 			if _, err := f.ReadAt(body, off); err != nil {
 				return nil, err
@@ -217,8 +220,10 @@ const maxRar4HashPackSize = 327528
 const maxRar4HashUnpackSize = 655360
 
 // extractRar4Hash 提取 RAR4 档案的 hashcat 哈希：
-//   -hp → mode 12500（加密结束头）；
-//   非 -hp Store → mode 23700；非 -hp 压缩 → mode 23800。
+//
+//	-hp → mode 12500（加密结束头）；
+//	非 -hp Store → mode 23700；非 -hp 压缩 → mode 23800。
+//
 // 23700/23800 的 hash 带整段 packed 数据，大包、solid 包、无盐或 method 不在
 // 0x30-0x35 范围内的包提不出来，回退 CPU。
 func extractRar4Hash(archivePath string) (hashLine string, mode int, err error) {
@@ -274,9 +279,10 @@ func extractRar4Hash(archivePath string) (hashLine string, mode int, err error) 
 }
 
 // fastCheckRar4 对 RAR4 做快速密码校验：
-//   -hp：解密末块比对结束头已知明文；
-//   Store：末块零填充 + ≤32MB 全量解密 CRC32；
-//   压缩文件回退。
+//
+//	-hp：解密末块比对结束头已知明文；
+//	Store：末块零填充 + ≤32MB 全量解密 CRC32；
+//	压缩文件回退。
 func fastCheckRar4(archivePath, password string) (FastVerdict, error) {
 	info, err := cachedRar4Info(archivePath)
 	if err != nil || info == nil {

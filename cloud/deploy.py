@@ -14,8 +14,8 @@ from dynamic_credentials import add_surrogate_to_request, read_json_response
 
 API = "https://api.cloudflare.com/client/v4"
 ALLOWED = ["api.cloudflare.com"]
-ACCOUNT = "6b9d80d7968dcee1933b7e1a1827f3d7"
-REPO = os.path.expanduser("~/workspace/arcdictkey")
+ACCOUNT = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
+REPO = os.environ.get("ARCDICTKEY_REPO", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -41,6 +41,8 @@ def call(method, path, body=None, raw=None, content_type=None):
 
 
 def main():
+    if not ACCOUNT:
+        print("请设置环境变量 CLOUDFLARE_ACCOUNT_ID"); sys.exit(1)
     # 1. D1 数据库
     out = call("GET", f"/accounts/{ACCOUNT}/d1/database")
     dbs = {d["name"]: d["uuid"] for d in out.get("result") or []}

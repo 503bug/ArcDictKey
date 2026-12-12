@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -39,14 +40,57 @@ func shareEndpoint() string {
 	return strings.TrimRight(ShareEndpoint, "/")
 }
 
-var shareHTTP = &http.Client{Timeout: 15 * time.Second}
+// shareHTTP 用于字典流式下载：只限制连接与响应头，不设总超时，
+// 大字典慢速网络下也不会被中途掐断。
+var shareHTTP = &http.Client{Transport: &http.Transport{
+	Proxy:                 http.ProxyFromEnvironment,
+	DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+	TLSHandshakeTimeout:   10 * time.Second,
+	ResponseHeaderTimeout: 15 * time.Second,
+}}
+
+// shareHTTPFast 用于 meta/指纹表/上报等小请求，保留总超时。
+var shareHTTPFast = &http.Client{Timeout: 15 * time.Second}
+
+type shareDelta struct {
+	Key    string `json:"key"`
+	Count  int    `json:"count"`
+	Sha256 string `json:"sha256"`
+}
 
 type shareMeta struct {
-	DictVersion int    `json:"dictVersion"`
-	DictCount   int    `json:"dictCount"`
-	DictSha256  string `json:"dictSha256"`
-	FpVersion   int    `json:"fpVersion"`
-	FpCount     int    `json:"fpCount"`
+	DictVersion int          `json:"dictVersion"`
+	DictCount   int          `json:"dictCount"`
+	DictSha256  string       `json:"dictSha256"`
+	FpVersion   int          `json:"fpVersion"`
+	FpCount     int          `json:"fpCount"`
+	Deltas      []shareDelta `json:"deltas"`
+	FpDeltas    []shareDelta `json:"fpDeltas"`
+}
+
+// fetchDeltaLines 拉取一个增量分片并解析（带本地缓存兜底、SHA256 校验）。
+func fetchDeltaLines(d shareDelta) []string {
+	gzData, found := fetchCloudFile(d.Key, 0)
+	if !found {
+		return nil
+	}
+	raw, ok := gunzip(gzData)
+	if !ok {
+		return nil
+	}
+	if d.Sha256 != "" {
+		sum := sha256.Sum256(raw)
+		if hex.EncodeToString(sum[:]) != d.Sha256 {
+			return nil
+		}
+	}
+	var lines []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 func shareCacheDir() string {
@@ -73,7 +117,7 @@ func fetchCloudFile(name string, metaVersion int) ([]byte, bool) {
 		}
 		return nil, false
 	}
-	resp, err := shareHTTP.Get(endpoint + "/v1/" + name)
+	resp, err := shareHTTPFast.Get(endpoint + "/v1/" + name)
 	if err != nil {
 		if cacheErr == nil {
 			return cached, true
@@ -107,7 +151,7 @@ func fetchShareMeta() shareMeta {
 	if endpoint == "" {
 		return meta
 	}
-	resp, err := shareHTTP.Get(endpoint + "/v1/meta")
+	resp, err := shareHTTPFast.Get(endpoint + "/v1/meta")
 	if err != nil {
 		return meta
 	}
@@ -166,6 +210,26 @@ func dictFullyLoaded() bool {
 	activeStream.mu.Lock()
 	defer activeStream.mu.Unlock()
 	return activeStream.done && !activeStream.failed
+}
+
+// dictValueAt 取合并字典 index 处的密码。流式模式下 passwords 切片是
+// append 复制的占位副本，下载线程填的是 st.slots，必须从流里取值，
+// 否则首批约 2000 条之后全是空字符串。
+func dictValueAt(index int, fallback string) string {
+	st := activeStream
+	if st == nil {
+		return fallback
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	idx := index - st.offset
+	if idx < 0 || idx >= len(st.slots) {
+		return fallback
+	}
+	if v := st.slots[idx]; v != "" {
+		return v
+	}
+	return fallback
 }
 
 // dictWaitFor 等待合并字典中 index 槽位的密码就绪；流中断返回 false 跳过。
@@ -245,6 +309,22 @@ func startDictStream(meta shareMeta) []string {
 			st.mu.Unlock()
 		}
 		scanErr := scanner.Err()
+		if scanErr == nil {
+			for _, d := range meta.Deltas {
+				for _, line := range fetchDeltaLines(d) {
+					st.mu.Lock()
+					if n < len(st.slots) {
+						st.slots[n] = strings.TrimSpace(line)
+					}
+					n++
+					st.filled = n
+					st.mu.Unlock()
+				}
+			}
+			st.mu.Lock()
+			st.cond.Broadcast()
+			st.mu.Unlock()
+		}
 		if cacheFile != nil {
 			cacheFile.Close()
 		}
@@ -283,7 +363,11 @@ func loadBuiltinDict() (passwords []string, rawBytes int, ok bool) {
 			strings.TrimSpace(string(v)) == fmt.Sprint(meta.DictVersion) {
 			if gzData, err := os.ReadFile(cachePath); err == nil {
 				if raw, ok2 := gunzip(gzData); ok2 {
-					return parseDictLines(raw), len(gzData), true
+					passwords := parseDictLines(raw)
+					for _, d := range meta.Deltas {
+						passwords = append(passwords, fetchDeltaLines(d)...)
+					}
+					return passwords, len(gzData), true
 				}
 			}
 		}
@@ -357,6 +441,14 @@ func loadFingerprintTable() map[string]string {
 				fpTable[fp] = pw
 			}
 		}
+		for _, d := range meta.FpDeltas {
+			for _, line := range fetchDeltaLines(d) {
+				fp, pw, found := strings.Cut(line, "\t")
+				if found && fp != "" && pw != "" {
+					fpTable[fp] = pw
+				}
+			}
+		}
 	})
 	return fpTable
 }
@@ -381,7 +473,7 @@ func shareReportAsync(archivePath, password string) {
 			return
 		}
 		body, _ := json.Marshal(map[string]string{"fp": fp, "pw": password})
-		resp, err := shareHTTP.Post(shareEndpoint()+"/v1/report", "application/json", bytes.NewReader(body))
+		resp, err := shareHTTPFast.Post(shareEndpoint()+"/v1/report", "application/json", bytes.NewReader(body))
 		if err == nil {
 			resp.Body.Close()
 		}
